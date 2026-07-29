@@ -1,0 +1,113 @@
+import cv2
+import mediapipe as mp
+import numpy as np
+import serial
+import time
+
+# --- SERIAL CONFIGURATION ---
+try:
+    # Change 'COM3' to match your actual Arduino port
+    arduino = serial.Serial(port='COM3', baudrate=115200, timeout=0.1)
+    time.sleep(2) 
+    print("Arduino connected successfully!")
+except Exception as e:
+    print(f"Could not connect to Arduino: {e}")
+    print("Running in simulation mode...")
+    arduino = None
+
+# Initialize MediaPipe Face Mesh
+mp_face_mesh = mp.solutions.face_mesh
+face_mesh = mp_face_mesh.FaceMesh(
+    max_num_faces=1,
+    refine_landmarks=True,  # Enables high-accuracy iris landmarks
+    min_detection_confidence=0.5,
+    min_tracking_confidence=0.5
+)
+
+# MediaPipe Indices for Left Eye
+LEFT_EYE_RIGHT_CORNER = 33   
+LEFT_EYE_LEFT_CORNER = 133   
+LEFT_IRIS_CENTER = 468 
+
+# Target Servo Angles
+SERVO_RIGHT = 0
+SERVO_CENTER = 90
+SERVO_LEFT = 180
+
+# Keep track of the last sent angle to avoid flooding the serial buffer
+last_sent_angle = 90
+
+cap = cv2.VideoCapture(0)
+
+while True:
+    success, frame = cap.read()
+    if not success:
+        continue
+
+    frame = cv2.flip(frame, 1)
+    img_h, img_w, _ = frame.shape
+    
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    results = face_mesh.process(rgb_frame)
+
+    # Default position
+    target_angle = SERVO_CENTER
+    gaze = "CENTER"
+
+    if results.multi_face_landmarks:
+        mesh_points = np.array([
+            [int(lm.x * img_w), int(lm.y * img_h)] 
+            for lm in results.multi_face_landmarks[0].landmark
+        ])
+
+        r_corner = mesh_points[LEFT_EYE_RIGHT_CORNER]
+        l_corner = mesh_points[LEFT_EYE_LEFT_CORNER]
+        iris_center = mesh_points[LEFT_IRIS_CENTER]
+
+        # Draw visual tracking guides
+        cv2.circle(frame, r_corner, 3, (0, 0, 255), -1)      
+        cv2.circle(frame, l_corner, 3, (0, 0, 255), -1)      
+        cv2.circle(frame, iris_center, 4, (0, 255, 0), -1)  
+
+        # Calculate gaze position ratio
+        eye_width = np.linalg.norm(l_corner - r_corner)
+        iris_from_corner = np.linalg.norm(iris_center - r_corner)
+        
+        ratio = iris_from_corner / eye_width if eye_width > 0 else 0.5
+
+        # Map Gaze to Servo Degrees
+        if ratio < 0.42:
+            gaze = "RIGHT"
+            target_angle = SERVO_RIGHT
+        elif ratio > 0.58:
+            gaze = "LEFT"
+            target_angle = SERVO_LEFT
+        else:
+            gaze = "CENTER"
+            target_angle = SERVO_CENTER
+
+        # Send only when the gaze target actively changes
+        if target_angle != last_sent_angle and arduino is not None:
+            arduino.write(f"{target_angle}\n".encode())
+            last_sent_angle = target_angle
+
+        # Display data overlays
+        cv2.putText(
+            frame, 
+            f"Gaze: {gaze} | Servo: {target_angle} deg", 
+            (30, 50), 
+            cv2.FONT_HERSHEY_SIMPLEX, 
+            0.8, 
+            (255, 0, 0), 
+            2
+        )
+
+    cv2.imshow('Eye Controlled Servo', frame)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+if arduino is not None:
+    arduino.close()
+cap.release()
+cv2.destroyAllWindows()

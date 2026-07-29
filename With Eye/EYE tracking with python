@@ -1,0 +1,102 @@
+import cv2
+import mediapipe as mp
+import numpy as np
+
+# Initialize MediaPipe Face Mesh
+mp_face_mesh = mp.solutions.face_mesh
+face_mesh = mp_face_mesh.FaceMesh(
+    max_num_faces=1,
+    refine_landmarks=True,  # Crucial! This enables the high-accuracy iris landmarks
+    min_detection_confidence=0.5,
+    min_tracking_confidence=0.5
+)
+
+# MediaPipe Landmark Indices for Eye Tracking
+# Left eye corner landmarks
+LEFT_EYE_RIGHT_CORNER = 33   # Outer corner of left eye
+LEFT_EYE_LEFT_CORNER = 133   # Inner corner of left eye
+LEFT_IRIS = [468, 469, 470, 471, 472] # Iris points (468 is center)
+
+# Open Webcam
+cap = cv2.VideoCapture(0)
+
+while True:
+    success, frame = cap.read()
+    if not success:
+        continue
+
+    # Flip horizontally for a mirror effect, then get dimensions
+    frame = cv2.flip(frame, 1)
+    img_h, img_w, _ = frame.shape
+    
+    # Convert BGR to RGB
+    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    results = face_mesh.process(rgb_frame)
+
+    if results.multi_face_landmarks:
+        mesh_points = np.array([
+            [int(lm.x * img_w), int(lm.y * img_h)] 
+            for lm in results.multi_face_landmarks[0].landmark
+        ])
+
+        # Extract eye coordinates (focusing on the left eye for simplicity)
+        r_corner = mesh_points[LEFT_EYE_RIGHT_CORNER]
+        l_corner = mesh_points[LEFT_EYE_LEFT_CORNER]
+        iris_center = mesh_points[LEFT_IRIS[0]]
+
+        # Draw visual cues on the eye
+        cv2.circle(frame, r_corner, 3, (0, 0, 255), -1)      # Outer Corner (Red)
+        cv2.circle(frame, l_corner, 3, (0, 0, 255), -1)      # Inner Corner (Red)
+        cv2.circle(frame, iris_center, 4, (0, 255, 0), -1)  # Iris Center (Green)
+
+        # Calculate Total Eye Width (distance between corners)
+        eye_width = np.linalg.norm(l_corner - r_corner)
+        
+        # Calculate Iris distance from the outer corner
+        iris_from_corner = np.linalg.norm(iris_center - r_corner)
+        
+        # Relative position ratio (0.0 = Far Right, 1.0 = Far Left)
+        if eye_width > 0:
+            ratio = iris_from_corner / eye_width
+        else:
+            ratio = 0.5
+
+        # Determine gaze direction based on the ratio thresholds
+        if ratio < 0.42:
+            gaze = "LOOKING RIGHT"
+        elif ratio > 0.58:
+            gaze = "LOOKING LEFT"
+        else:
+            gaze = "LOOKING CENTER"
+
+        # Display the gaze direction on the screen
+        cv2.putText(
+            frame, 
+            f"Gaze: {gaze}", 
+            (30, 50), 
+            cv2.FONT_HERSHEY_SIMPLEX, 
+            1, 
+            (255, 0, 0), 
+            2, 
+            cv2.LINE_AA
+        )
+        
+        # Optional: Display the tracking ratio for calibration tweaking
+        cv2.putText(
+            frame, 
+            f"Ratio: {ratio:.2f}", 
+            (30, 90), 
+            cv2.FONT_HERSHEY_SIMPLEX, 
+            0.6, 
+            (255, 255, 255), 
+            1
+        )
+
+    # Show window
+    cv2.imshow('Eye Movement Tracking', frame)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()

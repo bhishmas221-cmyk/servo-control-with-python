@@ -1,0 +1,98 @@
+import cv2
+import mediapipe as mp
+import numpy as np
+import serial
+import time
+
+# --- SERIAL CONFIGURATION ---
+# Replace 'COM3' with your actual Arduino COM port (e.g., 'COM5', '/dev/ttyUSB0' on Linux)
+try:
+    arduino = serial.Serial(port='COM4', baudrate=115200, timeout=0.1)
+    time.sleep(2) # Give the connection time to initialize
+    print("Arduino connected successfully!")
+except Exception as e:
+    print(f"Could not connect to Arduino: {e}")
+    print("Running in simulation mode (No hardware output)...")
+    arduino = None
+
+# Initialize MediaPipe
+mp_hands = mp.solutions.hands
+mp_draw = mp.solutions.drawing_utils
+hands = mp_hands.Hands(
+    static_image_mode=False,
+    max_num_hands=1,
+    min_detection_confidence=0.7,
+    min_tracking_confidence=0.7
+)
+
+def calculate_angle(a, b, c):
+    a = np.array(a)
+    b = np.array(b)
+    c = np.array(c)
+
+    radians = np.arctan2(c[1] - b[1], c[0] - b[0]) - np.arctan2(a[1] - b[1], a[0] - b[0])
+    angle = np.abs(radians * 180.0 / np.pi)
+    
+    if angle > 180.0:
+        angle = 360.0 - angle
+    return int(angle)
+
+# Open Webcam
+cap = cv2.VideoCapture(0)
+
+while True:
+    success, frame = cap.read()
+    if not success:
+        continue
+
+    frame = cv2.flip(frame, 1)
+    h, w, _ = frame.shape
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    results = hands.process(rgb)
+
+    if results.multi_hand_landmarks:
+        for hand_landmarks in results.multi_hand_landmarks:
+            mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
+
+            # Get Index Finger Joints
+            p5 = hand_landmarks.landmark[5]
+            p6 = hand_landmarks.landmark[6]
+            p7 = hand_landmarks.landmark[7]
+
+            pt5 = (int(p5.x * w), int(p5.y * h))
+            pt6 = (int(p6.x * w), int(p6.y * h))
+            pt7 = (int(p7.x * w), int(p7.y * h))
+
+            # Calculate finger angle (usually ranges from ~60° bent to ~180° straight)
+            finger_angle = calculate_angle(pt5, pt6, pt7)
+
+            # Map the finger angle (60 to 180) directly to the Servo's physical range (0 to 180)
+            servo_angle = int(np.interp(finger_angle, [60, 180], [0, 180]))
+            servo_angle = np.clip(servo_angle, 0, 180) # Constrain between 0 and 180
+
+            # Send the angle to the Arduino over Serial
+            if arduino is not None:
+                arduino.write(f"{servo_angle}\n".encode())
+
+            # Display visual values on the camera screen
+            cv2.putText(
+                frame, 
+                f"Finger: {finger_angle} deg | Servo: {servo_angle} deg", 
+                (10, 50), 
+                cv2.FONT_HERSHEY_SIMPLEX, 
+                0.7, 
+                (0, 255, 0), 
+                2
+            )
+            cv2.circle(frame, pt6, 8, (0, 0, 255), -1)
+
+    cv2.imshow("Finger Controlled Servo", frame)
+
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+# Clean up connections
+if arduino is not None:
+    arduino.close()
+cap.release()
+cv2.destroyAllWindows()
