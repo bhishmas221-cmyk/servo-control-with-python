@@ -35,7 +35,7 @@ git clone https://github.com/bhishmas22-cmyk/servo-control-with-python.git
 2. Move into the project directory.
 
 ```bash
-cd your-repository
+cd servo-control-with-python
 ```
 
 3. Install the required packages.
